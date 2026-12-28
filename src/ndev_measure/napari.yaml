@@ -5,7 +5,7 @@ categories: ["Image Processing"]
 contributions:
   commands:
     - id: ndev-measure.make_measure_container
-      python_name: ndev_measure._measure_container:MeasureContainer
+      python_name: ndev_measure:MeasureContainer
       title: Make Measure Container
 
   widgets:
