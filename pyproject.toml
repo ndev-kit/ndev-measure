@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=77.0.3", "setuptools_scm"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling", "hatch-vcs"]
+build-backend = "hatchling.build"
 
 [project]
 name = "ndev-measure"
@@ -24,6 +24,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Image Processing",
 ]
 requires-python = ">=3.11"
@@ -39,6 +40,10 @@ dependencies = [
     "scikit-image>=0.18.0",
 ]
 
+[project.optional-dependencies]
+# napari with its default Qt backend
+all = ["napari[all]"]
+
 [project.entry-points."napari.manifest"]
 ndev-measure = "ndev_measure:napari.yaml"
 
@@ -53,21 +58,16 @@ dev = [
     "pytest",
     "pytest-cov",
     "pytest-qt",
+    "prek",
     "ruff",
 ]
 
-[tool.setuptools]
-include-package-data = true
-
-[tool.setuptools.packages.find]
-where = ["src"]
-
-[tool.setuptools.package-data]
-"*" = ["*.yaml"]
-
-[tool.setuptools_scm]
-write_to = "src/ndev_measure/_version.py"
+[tool.hatch.version]
+source = "vcs"
 fallback_version = "0.0.1+nogit"
+
+[tool.hatch.build.hooks.vcs]
+version-file = "src/ndev_measure/_version.py"
 
 [tool.ruff]
 line-length = 79
@@ -91,7 +91,6 @@ lint.ignore = [
 ]
 fix = true
 
-
 [tool.coverage.report]
 show_missing = true
 exclude_lines = [
@@ -102,7 +101,6 @@ exclude_lines = [
     "pass",
     "^ +\\.\\.\\.$",
 ]
-
 
 [tool.pytest.ini_options]
 minversion = "6.0"
