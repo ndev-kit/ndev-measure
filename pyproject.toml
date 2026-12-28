@@ -1,0 +1,113 @@
+[build-system]
+requires = ["setuptools>=77.0.3", "setuptools_scm"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ndev-measure"
+dynamic = ["version"]
+description = "Measure labels in batch and map them to an experiment, in napari or Python."
+readme = "README.md"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Tim Monko", email = "timmonko@gmail.com" }
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Framework :: napari",
+    "Intended Audience :: Education",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Image Processing",
+]
+requires-python = ">=3.11"
+dependencies = [
+    "magicgui>=0.8.3",
+    "napari",
+    "nbatch>=0.0.3",
+    "ndevio>=0.6.0",
+    "numpy>=1.26",
+    "pandas",
+    "platemapper",
+    "qtpy",
+    "scikit-image>=0.18.0",
+]
+
+[project.entry-points."napari.manifest"]
+ndev-measure = "ndev_measure:napari.yaml"
+
+[project.urls]
+"Bug Tracker" = "https://github.com/ndev-kit/ndev-measure/issues"
+"Documentation" = "https://ndev-kit.github.io/"
+"Source Code" = "https://github.com/ndev-kit/ndev-measure"
+
+[dependency-groups]
+dev = [
+    "napari[all]",
+    "pytest",
+    "pytest-cov",
+    "pytest-qt",
+    "ruff",
+]
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"*" = ["*.yaml"]
+
+[tool.setuptools_scm]
+write_to = "src/ndev_measure/_version.py"
+fallback_version = "0.0.1+nogit"
+
+[tool.ruff]
+line-length = 79
+format.quote-style = "single"
+lint.select = [
+    "E", "F", "W", #flake8
+    "UP", # pyupgrade
+    "I", # isort
+    "BLE", # flake8-blind-exception
+    "B", # flake8-bugbear
+    "A", # flake8-builtins
+    "C4", # flake8-comprehensions
+    "ISC", # flake8-implicit-str-concat
+    "G", # flake8-logging-format
+    "PIE", # flake8-pie
+    "SIM", # flake8-simplify
+]
+lint.ignore = [
+    "E501", # line too long. handled by formatter
+    "UP006", "UP007", # type annotation. As using magicgui require runtime type annotation then we disable this.
+]
+fix = true
+
+
+[tool.coverage.report]
+show_missing = true
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError()",
+    "except ImportError:",
+    "pass",
+    "^ +\\.\\.\\.$",
+]
+
+
+[tool.pytest.ini_options]
+minversion = "6.0"
+addopts = ["-ra", "--showlocals", "--strict-markers", "--strict-config"]
+xfail_strict = true
+# filterwarnings = ["error"]  # recommended by PP309; deprecation warnings cause failures so leaving for the user to enable if desired
+log_cli_level = "INFO"
+testpaths = ["tests"]
