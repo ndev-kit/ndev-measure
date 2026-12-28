@@ -7,10 +7,10 @@ It adds one [napari](https://napari.org) widget, **Measure Widget**, and is part
 ## Installation
 
 ```bash
-pip install ndev-measure
+pip install "ndev-measure[all]"
 ```
 
-The widget also needs napari with a Qt backend (`pip install "napari[all]"`).
+`[all]` includes napari with its default Qt backend; leave it out if you already have one.
 
 ## From Python
 
