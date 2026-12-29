@@ -41,8 +41,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# napari with its default Qt backend
-all = ["napari[all]"]
+# napari with its default Qt backend and optional packages, except numba
+all = ["napari[qt,optional-base,bermuda]"]
 
 [project.entry-points."napari.manifest"]
 ndev-measure = "ndev_measure:napari.yaml"
@@ -54,7 +54,7 @@ ndev-measure = "ndev_measure:napari.yaml"
 
 [dependency-groups]
 dev = [
-    "napari[all]",
+    "napari[qt,optional-base,bermuda]",
     "pytest",
     "pytest-cov",
     "pytest-qt",
