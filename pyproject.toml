@@ -30,19 +30,22 @@ classifiers = [
 requires-python = ">=3.11"
 dependencies = [
     "magicgui>=0.8.3",
-    "napari",
+    "napari>=0.5.4",
     "nbatch>=0.0.3",
     "ndevio>=0.6.0",
     "numpy>=1.26",
-    "pandas",
-    "platemapper",
-    "qtpy",
-    "scikit-image>=0.18.0",
+    "pandas>=2.1",
+    "platemapper>=0.1.1",
+    "qtpy>=2.4",
+    "scikit-image>=0.22",
 ]
 
 [project.optional-dependencies]
-# napari with its default Qt backend and optional packages, except numba
-all = ["napari[qt,optional-base,bermuda]"]
+# napari with PyQt6 and its optional packages, except numba
+all = [
+    "napari[pyqt6,optional-base]>=0.5.4",
+    "bermuda>=0.1.5",  # not napari[bermuda], which needs napari 0.6
+]
 
 [project.entry-points."napari.manifest"]
 ndev-measure = "ndev_measure:napari.yaml"
@@ -54,12 +57,12 @@ ndev-measure = "ndev_measure:napari.yaml"
 
 [dependency-groups]
 dev = [
-    "napari[qt,optional-base,bermuda]",
-    "pytest",
-    "pytest-cov",
-    "pytest-qt",
-    "prek",
-    "ruff",
+    "napari[pyqt6]>=0.5.4",
+    "pytest>=8.0",
+    "pytest-cov>=6.0",
+    "pytest-qt>=4.4",
+    "prek>=0.3",
+    "ruff>=0.14",
 ]
 
 [tool.hatch.version]
