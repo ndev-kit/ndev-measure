@@ -54,7 +54,7 @@ ndev-measure = "ndev_measure:napari.yaml"
 
 [dependency-groups]
 dev = [
-    "napari[pyqt6,optional-base,bermuda]>=0.6.0",
+    "napari[pyqt6]>=0.6.0",
     "pytest>=8.0",
     "pytest-cov>=6.0",
     "pytest-qt>=4.4",
