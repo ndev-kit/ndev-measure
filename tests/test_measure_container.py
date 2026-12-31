@@ -2,9 +2,10 @@ import pathlib
 
 import numpy as np
 import pandas as pd
+import pytest
 from ndevio import nImage
 
-from ndev_measure._measure_container import MeasureContainer
+from ndev_measure._measure_container import MeasureContainer, _find_images
 
 
 def test_widg_init_no_viewer():
@@ -21,6 +22,27 @@ def test_widg_init_with_viewer(make_napari_viewer):
     viewer = make_napari_viewer()
     wdg = MeasureContainer(viewer)
     assert wdg.viewer == viewer
+
+
+def test_find_images(tmp_path):
+    for name in ['img10.tif', 'img2.tiff', 'img1.png', 'notes.txt']:
+        (tmp_path / name).touch()
+
+    assert [file.name for file in _find_images(tmp_path)] == [
+        'img1.png',
+        'img2.tiff',
+        'img10.tif',
+    ]
+
+
+def test_find_images_none_found(tmp_path):
+    file = tmp_path / 'image.tif'
+    assert _find_images(None) == []
+    assert _find_images(tmp_path) == []
+    file.touch()
+    assert _find_images(file) == []
+    with pytest.raises(FileNotFoundError):
+        _find_images(tmp_path / 'missing')
 
 
 def test_get_0th_img_from_dir(tmp_path):
@@ -78,6 +100,9 @@ def test_batch_measure_label_only(tmp_path, qtbot):
     container._label_directory.value = label_directory
     container._label_images.value = 'Labels: Labels'
     container._output_directory.value = output_folder
+    # the optional directories are unset
+    assert container._image_directory.value is None
+    assert container._region_directory.value is None
     container.batch_measure()
 
     # Wait for batch to complete
@@ -93,6 +118,24 @@ def test_batch_measure_label_only(tmp_path, qtbot):
     assert (output_folder / 'measure_props_Labels.csv').exists()
     df = pd.read_csv(output_folder / 'measure_props_Labels.csv')
     assert list(df.columns) == ['label_name', 'id', 'label', 'area']
+
+
+def test_batch_measure_no_labels(tmp_path):
+    container = MeasureContainer()
+    with container._label_directory.changed.blocked():
+        container._label_directory.value = tmp_path
+    container.batch_measure()
+
+    assert not container._batch_runner.is_running
+    assert container._measure_button.text == 'Measure'
+
+
+def test_batch_measure_missing_optional_directory(tmp_path):
+    container = MeasureContainer()
+    with container._image_directory.changed.blocked():
+        container._image_directory.value = tmp_path / 'missing'
+    with pytest.raises(FileNotFoundError, match='missing'):
+        container.batch_measure()
 
 
 # TODO: figure out why _intensity_images.value is not in index order, but alphabetical

@@ -18,6 +18,7 @@ from magicgui.widgets import (
     TextEdit,
     TupleEdit,
 )
+from nbatch import discover_files
 from ndevio import helpers
 from qtpy.QtWidgets import QTabWidget
 
@@ -26,6 +27,35 @@ if TYPE_CHECKING:
 
     import napari
     from bioio import BioImage
+
+IMAGE_PATTERNS = [
+    '*.tif',
+    '*.tiff',
+    '*.nd2',
+    '*.czi',
+    '*.lif',
+    '*.oib',
+    '*.png',
+    '*.jpg',
+    '*.jpeg',
+    '*.bmp',
+    '*.gif',
+]
+
+
+def _find_images(directory: str | Path | None) -> list[Path]:
+    """Return the sorted images in a directory.
+
+    The list is empty if the directory is unset or has no images. Raises
+    FileNotFoundError if the directory does not exist.
+    """
+    # discover_files would return a file as itself
+    if directory is None or Path(directory).is_file():
+        return []
+    try:
+        return discover_files(directory, IMAGE_PATTERNS)
+    except ValueError:  # no images
+        return []
 
 
 def group_and_save_measurements(
@@ -768,7 +798,7 @@ class MeasureContainer(Container):
         """Get the first image from a directory."""
         from ndevio import nImage
 
-        _, files = helpers.get_directory_and_files(directory)
+        files = _find_images(directory)
         return nImage(files[0]), files[0]
 
     def _update_dim_and_scales(self, img):
@@ -835,15 +865,17 @@ class MeasureContainer(Container):
 
         """
         # get all the files in the label directory
-        label_dir, label_files = helpers.get_directory_and_files(
-            self._label_directory.value
-        )
-        image_dir, image_files = helpers.get_directory_and_files(
-            self._image_directory.value
-        )
-        region_dir, region_files = helpers.get_directory_and_files(
-            self._region_directory.value
-        )
+        label_dir = self._label_directory.value
+        label_files = _find_images(label_dir)
+
+        # the image and region directories are optional
+        image_dir = self._image_directory.value
+        region_dir = self._region_directory.value
+        for directory in (image_dir, region_dir):
+            if directory is not None and not directory.exists():
+                raise FileNotFoundError(
+                    f'Directory {directory} does not exist.'
+                )
 
         # Validate files exist
         if not label_files:
