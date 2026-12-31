@@ -802,7 +802,7 @@ class MeasureContainer(Container):
 
     def _update_dim_and_scales(self, img):
         """Update the dimensions and scales based on the image."""
-        self._squeezed_dims = img.get_squeezed_dim_order()
+        self._squeezed_dims = img.squeezed_dims
         self._scale_tuple.value = (
             img.physical_pixel_sizes.Z or 1,
             img.physical_pixel_sizes.Y or 1,
@@ -812,7 +812,7 @@ class MeasureContainer(Container):
     def _update_choices(self, directory, prefix, update_label=False):
         """Update the choices for labels and intensity images."""
         img, _ = self._get_0th_img_from_dir(directory)
-        img_channels = img.get_channel_names()
+        img_channels = img.channel_names
         img_channels = [f'{prefix}: {channel}' for channel in img_channels]
 
         if update_label:
