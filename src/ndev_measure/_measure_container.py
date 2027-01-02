@@ -18,14 +18,43 @@ from magicgui.widgets import (
     TextEdit,
     TupleEdit,
 )
-from ndevio import helpers
+from nbatch import discover_files
 from qtpy.QtWidgets import QTabWidget
 
 if TYPE_CHECKING:
     import pathlib
 
     import napari
-    from bioio import BioImage
+    from ndevio import nImage
+
+IMAGE_PATTERNS = [
+    '*.tif',
+    '*.tiff',
+    '*.nd2',
+    '*.czi',
+    '*.lif',
+    '*.oib',
+    '*.png',
+    '*.jpg',
+    '*.jpeg',
+    '*.bmp',
+    '*.gif',
+]
+
+
+def _find_images(directory: str | Path | None) -> list[Path]:
+    """Return the sorted images in a directory.
+
+    The list is empty if the directory is unset or has no images. Raises
+    FileNotFoundError if the directory does not exist.
+    """
+    # discover_files would return a file as itself
+    if directory is None or Path(directory).is_file():
+        return []
+    try:
+        return discover_files(directory, IMAGE_PATTERNS)
+    except ValueError:  # no images
+        return []
 
 
 def group_and_save_measurements(
@@ -159,7 +188,7 @@ def measure_single_file(
     from ndev_measure import measure as ndev_measure
 
     lbl = nImage(label_dir / file.name)
-    id_string = helpers.create_id_string(lbl, file.stem)
+    id_string = lbl.create_id_string(file.stem)
 
     # Load optional images
     img = None
@@ -764,16 +793,16 @@ class MeasureContainer(Container):
 
     def _get_0th_img_from_dir(
         self, directory: str | None = None
-    ) -> tuple[BioImage, pathlib.Path]:
+    ) -> tuple[nImage, pathlib.Path]:
         """Get the first image from a directory."""
         from ndevio import nImage
 
-        _, files = helpers.get_directory_and_files(directory)
+        files = _find_images(directory)
         return nImage(files[0]), files[0]
 
     def _update_dim_and_scales(self, img):
         """Update the dimensions and scales based on the image."""
-        self._squeezed_dims = helpers.get_squeezed_dim_order(img)
+        self._squeezed_dims = img.squeezed_dims
         self._scale_tuple.value = (
             img.physical_pixel_sizes.Z or 1,
             img.physical_pixel_sizes.Y or 1,
@@ -783,7 +812,7 @@ class MeasureContainer(Container):
     def _update_choices(self, directory, prefix, update_label=False):
         """Update the choices for labels and intensity images."""
         img, _ = self._get_0th_img_from_dir(directory)
-        img_channels = helpers.get_channel_names(img)
+        img_channels = img.channel_names
         img_channels = [f'{prefix}: {channel}' for channel in img_channels]
 
         if update_label:
@@ -804,7 +833,7 @@ class MeasureContainer(Container):
             self._label_directory.value, 'Labels', update_label=True
         )
         img, file_id = self._get_0th_img_from_dir(self._label_directory.value)
-        id_string = helpers.create_id_string(img, file_id.stem)
+        id_string = img.create_id_string(file_id.stem)
         self._example_id_string.value = id_string
 
     def _update_region_choices(self):
@@ -835,15 +864,17 @@ class MeasureContainer(Container):
 
         """
         # get all the files in the label directory
-        label_dir, label_files = helpers.get_directory_and_files(
-            self._label_directory.value
-        )
-        image_dir, image_files = helpers.get_directory_and_files(
-            self._image_directory.value
-        )
-        region_dir, region_files = helpers.get_directory_and_files(
-            self._region_directory.value
-        )
+        label_dir = self._label_directory.value
+        label_files = _find_images(label_dir)
+
+        # the image and region directories are optional
+        image_dir = self._image_directory.value
+        region_dir = self._region_directory.value
+        for directory in (image_dir, region_dir):
+            if directory is not None and not directory.exists():
+                raise FileNotFoundError(
+                    f'Directory {directory} does not exist.'
+                )
 
         # Validate files exist
         if not label_files:
