@@ -506,3 +506,23 @@ def test_batch_measure_refuses_two_files_for_one_image(tmp_path):
     container._label_directory.value = tmp_path
     with pytest.raises(ValueError, match=r'cells\S+ and cells\S+\.$'):
         container.batch_measure()
+
+
+def test_directory_without_images(tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(
+        'napari.utils.notifications.show_warning', messages.append
+    )
+    container = MeasureContainer()
+    resources = pathlib.Path('tests/resources/Workflow')
+    container._image_directory.value = resources / 'Images'
+    container._label_directory.value = resources / 'Labels'
+    assert messages == []
+
+    # the choices of the earlier directories go away
+    container._image_directory.value = tmp_path
+    assert container._intensity_images.choices == (None, 'Labels: Labels')
+    container._label_directory.value = tmp_path
+    assert container._label_images.choices == ()
+    assert container._intensity_images.choices == (None,)
+    assert messages == [f'No images found in {tmp_path}.'] * 2

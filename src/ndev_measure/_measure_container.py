@@ -844,15 +844,28 @@ class MeasureContainer(Container):
 
     def _update_choices(self, directory, prefix, update_label=False):
         """Update the choices for labels and intensity images."""
-        img, _ = self._get_0th_img_from_dir(directory)
-        img_channels = [f'{prefix}: {name}' for name in _names_to_measure(img)]
+        if _find_images(directory):
+            img, _ = self._get_0th_img_from_dir(directory)
+            names = _names_to_measure(img)
+            if update_label:
+                self._update_dim_and_scales(img)
+        else:
+            from napari.utils.notifications import show_warning
+
+            show_warning(f'No images found in {directory}.')
+            names = []
+        img_channels = [f'{prefix}: {name}' for name in names]
 
         if update_label:
-            self._update_dim_and_scales(img)
-            self._label_choices.extend(img_channels)
+            self._label_choices = img_channels
             self._label_images.choices = self._label_choices
 
-        self._intensity_choices.extend(img_channels)
+        # the choices of the directory that was selected before don't apply
+        self._intensity_choices = [
+            choice
+            for choice in self._intensity_choices
+            if not choice.startswith(f'{prefix}: ')
+        ] + img_channels
         self._intensity_images.choices = self._intensity_choices
 
     def _update_image_choices(self):
@@ -864,6 +877,9 @@ class MeasureContainer(Container):
         self._update_choices(
             self._label_directory.value, 'Labels', update_label=True
         )
+        if not self._label_choices:
+            self._example_id_string.value = ''
+            return
         img, file_id = self._get_0th_img_from_dir(self._label_directory.value)
         id_string = img.create_id_string(file_id.stem)
         self._example_id_string.value = id_string
