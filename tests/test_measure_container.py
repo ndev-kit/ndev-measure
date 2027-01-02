@@ -3,6 +3,7 @@ import pathlib
 import numpy as np
 import pandas as pd
 import pytest
+from bioio.writers import OmeTiffWriter
 from ndevio import nImage, write_layers_to_ome_zarr
 
 from ndev_measure._measure_container import MeasureContainer, _find_images
@@ -470,3 +471,38 @@ def test_batch_measure_labels_stored_in_ome_zarr(tmp_path, qtbot, with_image):
     assert list(df['label']) == [1, 2, 1, 2]
     assert list(df['area']) == [1.0, 4.0] * 2
     assert list(df.filter(like='intensity_mean').iloc[:, 0]) == [10, 50] * 2
+
+
+def test_batch_measure_matches_other_extensions(tmp_path, qtbot):
+    """The labels cells.tiff belong to the image cells.ome.tif."""
+    images, labels, output = (tmp_path / n for n in ('im', 'lb', 'out'))
+    for folder in (images, labels, output):
+        folder.mkdir()
+    data = np.zeros((16, 16), dtype=np.uint8)
+    data[2:6, 2:6] = 1
+    OmeTiffWriter.save(data, labels / 'cells.tiff', channel_names=['L'])
+    OmeTiffWriter.save(data * 7, images / 'cells.ome.tif', channel_names=['I'])
+    container = MeasureContainer()
+    container._label_directory.value = labels
+    container._image_directory.value = images
+    container._output_directory.value = output
+    container._label_images.value = ['Labels: L']
+    container._intensity_images.value = ['Intensity: I']
+    container._prop.intensity_mean.value = True
+
+    container.batch_measure()
+    qtbot.waitUntil(
+        lambda: not container._batch_runner.is_running, timeout=15000
+    )
+
+    df = pd.read_csv(output / 'measure_props_L.csv')
+    assert list(df.filter(like='intensity_mean').iloc[:, 0]) == [7]
+
+
+def test_batch_measure_refuses_two_files_for_one_image(tmp_path):
+    for name in ('cells.tiff', 'cells.ome.tif', 'other.tiff'):
+        OmeTiffWriter.save(np.ones((4, 4), np.uint8), tmp_path / name)
+    container = MeasureContainer()
+    container._label_directory.value = tmp_path
+    with pytest.raises(ValueError, match=r'cells\S+ and cells\S+\.$'):
+        container.batch_measure()

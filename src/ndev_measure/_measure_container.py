@@ -18,7 +18,12 @@ from magicgui.widgets import (
     TextEdit,
     TupleEdit,
 )
-from nbatch import IMAGE_PATTERNS, discover_files
+from nbatch import (
+    IMAGE_PATTERNS,
+    discover_files,
+    find_matching_image,
+    image_stem,
+)
 from qtpy.QtWidgets import QTabWidget
 
 if TYPE_CHECKING:
@@ -41,6 +46,23 @@ def _find_images(directory: str | Path | None) -> list[Path]:
         return discover_files(directory, IMAGE_PATTERNS)
     except ValueError:  # no images
         return []
+
+
+def _check_no_duplicates(files: list[Path]) -> None:
+    """Refuse files that differ only in their extension.
+
+    Those are usually two results for one image, or the image next to its
+    result, and every object would be measured twice.
+    """
+    by_stem: dict[str, list[str]] = {}
+    for file in files:
+        by_stem.setdefault(image_stem(file), []).append(file.name)
+    duplicates = [' and '.join(n) for n in by_stem.values() if len(n) > 1]
+    if duplicates:
+        raise ValueError(
+            'The label directory has several files for one image. Move one '
+            f'of them to another folder: {"; ".join(duplicates)}.'
+        )
 
 
 def _stored_labels(img: nImage) -> dict[str, tuple[np.ndarray, str]]:
@@ -222,20 +244,10 @@ def measure_single_file(
     reg = None
 
     if image_dir is not None:
-        image_path = image_dir / file.name
-        if not image_path.exists():
-            raise FileNotFoundError(
-                f'Image file {file.name} not found in intensity directory'
-            )
-        img = nImage(image_path)
+        img = nImage(find_matching_image(file, image_dir))
 
     if region_dir is not None:
-        region_path = region_dir / file.name
-        if not region_path.exists():
-            raise FileNotFoundError(
-                f'Region file {file.name} not found in region directory'
-            )
-        reg = nImage(region_path)
+        reg = nImage(find_matching_image(file, region_dir))
 
     scene_results = []
 
@@ -899,6 +911,8 @@ class MeasureContainer(Container):
         # Validate files exist
         if not label_files:
             return
+
+        _check_no_duplicates(label_files)
 
         # File count mismatch validation is handled by individual file errors
         # during batch processing - each missing file will raise FileNotFoundError
