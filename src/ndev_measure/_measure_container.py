@@ -18,7 +18,12 @@ from magicgui.widgets import (
     TextEdit,
     TupleEdit,
 )
-from nbatch import discover_files
+from nbatch import (
+    IMAGE_PATTERNS,
+    discover_files,
+    find_matching_image,
+    image_stem,
+)
 from qtpy.QtWidgets import QTabWidget
 
 if TYPE_CHECKING:
@@ -26,20 +31,6 @@ if TYPE_CHECKING:
 
     import napari
     from ndevio import nImage
-
-IMAGE_PATTERNS = [
-    '*.tif',
-    '*.tiff',
-    '*.nd2',
-    '*.czi',
-    '*.lif',
-    '*.oib',
-    '*.png',
-    '*.jpg',
-    '*.jpeg',
-    '*.bmp',
-    '*.gif',
-]
 
 
 def _find_images(directory: str | Path | None) -> list[Path]:
@@ -55,6 +46,64 @@ def _find_images(directory: str | Path | None) -> list[Path]:
         return discover_files(directory, IMAGE_PATTERNS)
     except ValueError:  # no images
         return []
+
+
+def _check_no_duplicates(files: list[Path]) -> None:
+    """Refuse files that differ only in their extension.
+
+    Those are usually two results for one image, or the image next to its
+    result, and every object would be measured twice.
+    """
+    by_stem: dict[str, list[str]] = {}
+    for file in files:
+        by_stem.setdefault(image_stem(file), []).append(file.name)
+    duplicates = [' and '.join(n) for n in by_stem.values() if len(n) > 1]
+    if duplicates:
+        raise ValueError(
+            'The label directory has several files for one image. Move one '
+            f'of them to another folder: {"; ".join(duplicates)}.'
+        )
+
+
+def _stored_labels(img: nImage) -> dict[str, tuple[np.ndarray, str]]:
+    """The data and dims of the labels that an OME-Zarr stores by name.
+
+    Labels in any other file are channels, and not in here.
+    """
+    if Path(img.path or '').suffix.lower() != '.zarr':
+        return {}
+    labels = {}
+    for data, attrs, layer_type in img.get_layer_data_tuples():
+        name = attrs['name'].split(' :: ')[0]
+        if layer_type == 'labels' and name not in img.channel_names:
+            full = data[0] if isinstance(data, list) else data
+            labels[name] = (full, ''.join(attrs['axis_labels']))
+    return labels
+
+
+def _names_to_measure(img: nImage) -> list[str]:
+    """The names of the channels of an image, then of its stored labels."""
+    stored = list(_stored_labels(img))
+    if stored:
+        layer_types = [kind for _, _, kind in img.get_layer_data_tuples()]
+        if 'image' not in layer_types:
+            return stored  # the only channel is the labels, by another name
+    return [*img.channel_names, *stored]
+
+
+def _read_by_name(img: nImage, name: str, dims: str) -> np.ndarray:
+    """Read a channel, or labels stored in an OME-Zarr, in the current scene."""
+    if name in img.channel_names:
+        return img.get_image_data(dims, C=img.channel_names.index(name))
+    stored = _stored_labels(img)
+    if name not in stored:
+        raise ValueError(f'{name} is not in {img.path}.')
+    data, label_dims = stored[name]
+    if label_dims != dims:
+        raise ValueError(
+            f'Labels {name} have dimensions {label_dims}, not {dims}.'
+        )
+    return np.asarray(data)
 
 
 def group_and_save_measurements(
@@ -195,20 +244,10 @@ def measure_single_file(
     reg = None
 
     if image_dir is not None:
-        image_path = image_dir / file.name
-        if not image_path.exists():
-            raise FileNotFoundError(
-                f'Image file {file.name} not found in intensity directory'
-            )
-        img = nImage(image_path)
+        img = nImage(find_matching_image(file, image_dir))
 
     if region_dir is not None:
-        region_path = region_dir / file.name
-        if not region_path.exists():
-            raise FileNotFoundError(
-                f'Region file {file.name} not found in region directory'
-            )
-        reg = nImage(region_path)
+        reg = nImage(find_matching_image(file, region_dir))
 
     scene_results = []
 
@@ -228,9 +267,7 @@ def measure_single_file(
             )
             label_names.append(chan_name)
 
-            lbl_C = lbl.channel_names.index(chan_name)
-            label = lbl.get_image_data(squeezed_dims, C=lbl_C)
-            label_images.append(label)
+            label_images.append(_read_by_name(lbl, chan_name, squeezed_dims))
 
         intensity_images = []
         intensity_names = []
@@ -240,9 +277,7 @@ def measure_single_file(
             for channel in intensity_channels:
                 if channel.startswith('Labels: '):
                     chan = channel[8:]
-                    lbl_C = lbl.channel_names.index(chan)
-                    lbl.set_scene(scene_idx)
-                    inten_img = lbl.get_image_data(squeezed_dims, C=lbl_C)
+                    inten_img = _read_by_name(lbl, chan, squeezed_dims)
                 elif channel.startswith('Intensity: '):
                     if img is None:
                         raise ValueError(
@@ -250,9 +285,8 @@ def measure_single_file(
                             'intensity image directory was provided.'
                         )
                     chan = channel[11:]
-                    img_C = img.channel_names.index(chan)
                     img.set_scene(scene_idx)
-                    inten_img = img.get_image_data(squeezed_dims, C=img_C)
+                    inten_img = _read_by_name(img, chan, squeezed_dims)
                 elif channel.startswith('Region: '):
                     if reg is None:
                         raise ValueError(
@@ -260,9 +294,8 @@ def measure_single_file(
                             'region image directory was provided.'
                         )
                     chan = channel[8:]
-                    reg_C = reg.channel_names.index(chan)
                     reg.set_scene(scene_idx)
-                    inten_img = reg.get_image_data(squeezed_dims, C=reg_C)
+                    inten_img = _read_by_name(reg, chan, squeezed_dims)
                 else:
                     continue
                 intensity_names.append(chan)
@@ -811,16 +844,28 @@ class MeasureContainer(Container):
 
     def _update_choices(self, directory, prefix, update_label=False):
         """Update the choices for labels and intensity images."""
-        img, _ = self._get_0th_img_from_dir(directory)
-        img_channels = img.channel_names
-        img_channels = [f'{prefix}: {channel}' for channel in img_channels]
+        if _find_images(directory):
+            img, _ = self._get_0th_img_from_dir(directory)
+            names = _names_to_measure(img)
+            if update_label:
+                self._update_dim_and_scales(img)
+        else:
+            from napari.utils.notifications import show_warning
+
+            show_warning(f'No images found in {directory}.')
+            names = []
+        img_channels = [f'{prefix}: {name}' for name in names]
 
         if update_label:
-            self._update_dim_and_scales(img)
-            self._label_choices.extend(img_channels)
+            self._label_choices = img_channels
             self._label_images.choices = self._label_choices
 
-        self._intensity_choices.extend(img_channels)
+        # the choices of the directory that was selected before don't apply
+        self._intensity_choices = [
+            choice
+            for choice in self._intensity_choices
+            if not choice.startswith(f'{prefix}: ')
+        ] + img_channels
         self._intensity_images.choices = self._intensity_choices
 
     def _update_image_choices(self):
@@ -832,6 +877,9 @@ class MeasureContainer(Container):
         self._update_choices(
             self._label_directory.value, 'Labels', update_label=True
         )
+        if not self._label_choices:
+            self._example_id_string.value = ''
+            return
         img, file_id = self._get_0th_img_from_dir(self._label_directory.value)
         id_string = img.create_id_string(file_id.stem)
         self._example_id_string.value = id_string
@@ -879,6 +927,8 @@ class MeasureContainer(Container):
         # Validate files exist
         if not label_files:
             return
+
+        _check_no_duplicates(label_files)
 
         # File count mismatch validation is handled by individual file errors
         # during batch processing - each missing file will raise FileNotFoundError

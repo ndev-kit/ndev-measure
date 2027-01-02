@@ -3,9 +3,15 @@ import pathlib
 import numpy as np
 import pandas as pd
 import pytest
-from ndevio import nImage
+from bioio.writers import OmeTiffWriter
+from ndevio import nImage, write_layers_to_ome_zarr
 
-from ndev_measure._measure_container import MeasureContainer, _find_images
+from ndev_measure._measure_container import (
+    MeasureContainer,
+    _find_images,
+    _read_by_name,
+    measure_single_file,
+)
 
 
 def test_widg_init_no_viewer():
@@ -419,3 +425,179 @@ def test_batch_runner_initialization():
     assert container._batch_runner is not None
     # Verify on_start callback is configured
     assert container._batch_runner._on_start is not None
+
+
+@pytest.mark.parametrize('with_image', [True, False])
+def test_batch_measure_labels_stored_in_ome_zarr(tmp_path, qtbot, with_image):
+    """Labels saved in the image's OME-Zarr, or in one of their own."""
+    attrs = {
+        'axis_labels': ('Y', 'X'),
+        'scale': (0.5, 0.5),
+        'units': ('micrometer', 'micrometer'),
+    }
+    labels = np.zeros((16, 16), dtype=np.int32)
+    labels[2:4, 2:4] = 1
+    labels[8:12, 8:12] = 2
+    image = np.where(labels == 2, 50, 10).astype(np.uint16)
+    image_layer = (image, {'name': 'dna', **attrs}, 'image')
+    label_layer = (labels, {'name': 'nuclei', **attrs}, 'labels')
+    images = tmp_path / 'images'
+    folder = images if with_image else tmp_path / 'labels'
+    for name in ('a.ome.zarr', 'b.ome.zarr'):
+        if with_image:
+            write_layers_to_ome_zarr(images / name, [image_layer, label_layer])
+        else:
+            write_layers_to_ome_zarr(images / name, [image_layer])
+            write_layers_to_ome_zarr(folder / name, [label_layer])
+    output = tmp_path / 'output'
+    output.mkdir()
+
+    container = MeasureContainer()
+    container._label_directory.value = folder
+    container._image_directory.value = images
+    container._output_directory.value = output
+    expected = ['Labels: dna'] if with_image else []
+    assert list(container._label_images.choices) == [
+        *expected,
+        'Labels: nuclei',
+    ]
+    container._label_images.value = ['Labels: nuclei']
+    container._intensity_images.value = ['Intensity: dna']
+    container._prop.area.value = True
+    container._prop.intensity_mean.value = True
+
+    container.batch_measure()
+    qtbot.waitUntil(
+        lambda: not container._batch_runner.is_running, timeout=15000
+    )
+
+    (csv,) = output.glob('*.csv')
+    df = pd.read_csv(csv)
+    assert list(df['label']) == [1, 2, 1, 2]
+    assert list(df['area']) == [1.0, 4.0] * 2
+    assert list(df.filter(like='intensity_mean').iloc[:, 0]) == [10, 50] * 2
+
+
+def test_batch_measure_matches_other_extensions(tmp_path, qtbot):
+    """The labels cells.tiff belong to the image cells.ome.tif."""
+    images, labels, output = (tmp_path / n for n in ('im', 'lb', 'out'))
+    for folder in (images, labels, output):
+        folder.mkdir()
+    data = np.zeros((16, 16), dtype=np.uint8)
+    data[2:6, 2:6] = 1
+    OmeTiffWriter.save(data, labels / 'cells.tiff', channel_names=['L'])
+    OmeTiffWriter.save(data * 7, images / 'cells.ome.tif', channel_names=['I'])
+    container = MeasureContainer()
+    container._label_directory.value = labels
+    container._image_directory.value = images
+    container._output_directory.value = output
+    container._label_images.value = ['Labels: L']
+    container._intensity_images.value = ['Intensity: I']
+    container._prop.intensity_mean.value = True
+
+    container.batch_measure()
+    qtbot.waitUntil(
+        lambda: not container._batch_runner.is_running, timeout=15000
+    )
+
+    df = pd.read_csv(output / 'measure_props_L.csv')
+    assert list(df.filter(like='intensity_mean').iloc[:, 0]) == [7]
+
+
+def test_batch_measure_refuses_two_files_for_one_image(tmp_path):
+    for name in ('cells.tiff', 'cells.ome.tif', 'other.tiff'):
+        OmeTiffWriter.save(np.ones((4, 4), np.uint8), tmp_path / name)
+    container = MeasureContainer()
+    container._label_directory.value = tmp_path
+    with pytest.raises(ValueError, match=r'cells\S+ and cells\S+\.$'):
+        container.batch_measure()
+
+
+def test_directory_without_images(tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(
+        'napari.utils.notifications.show_warning', messages.append
+    )
+    container = MeasureContainer()
+    resources = pathlib.Path('tests/resources/Workflow')
+    container._image_directory.value = resources / 'Images'
+    container._label_directory.value = resources / 'Labels'
+    assert messages == []
+
+    # the choices of the earlier directories go away
+    container._image_directory.value = tmp_path
+    assert container._intensity_images.choices == (None, 'Labels: Labels')
+    container._label_directory.value = tmp_path
+    assert container._label_images.choices == ()
+    assert container._intensity_images.choices == (None,)
+    assert messages == [f'No images found in {tmp_path}.'] * 2
+
+
+@pytest.fixture
+def measure_folders(tmp_path):
+    """Folders with a zarr of an image and labels, and a region as TIFF."""
+    attrs = {
+        'axis_labels': ('Y', 'X'),
+        'scale': (1.0, 1.0),
+        'units': ('micrometer', 'micrometer'),
+    }
+    labels = np.zeros((16, 16), dtype=np.int32)
+    labels[2:6, 2:6] = 1
+    image = np.where(labels, 7, 0).astype(np.uint16)
+    write_layers_to_ome_zarr(
+        tmp_path / 'images' / 'cells.ome.zarr',
+        [
+            (image, {'name': 'dna', **attrs}, 'image'),
+            (labels, {'name': 'nuclei', **attrs}, 'labels'),
+        ],
+    )
+    (tmp_path / 'regions').mkdir()
+    OmeTiffWriter.save(
+        image * 2, tmp_path / 'regions' / 'cells.tiff', channel_names=['R']
+    )
+    return tmp_path
+
+
+def measure(folders, intensity_channels, **directories):
+    (df,) = measure_single_file(
+        file=folders / 'images' / 'cells.ome.zarr',
+        label_dir=folders / 'images',
+        image_dir=directories.get('image_dir'),
+        region_dir=directories.get('region_dir'),
+        label_channels=['Labels: nuclei'],
+        intensity_channels=intensity_channels,
+        squeezed_dims='YX',
+        properties=['area', 'intensity_mean'],
+        props_scale=(1, 1),
+        id_regex_dict=None,
+        tx_id=None,
+        tx_dict=None,
+        tx_n_well=None,
+    )
+    return df
+
+
+def test_measure_single_file_reads_each_source(measure_folders):
+    df = measure(
+        measure_folders,
+        ['Labels: nuclei', 'Intensity: dna', 'Region: R'],
+        image_dir=measure_folders / 'images',
+        region_dir=measure_folders / 'regions',
+    )
+    assert list(df['area']) == [16]
+    means = df.filter(like='intensity_mean')
+    assert sorted(means.iloc[0]) == [1, 7, 14]
+
+
+@pytest.mark.parametrize('channel', ['Intensity: dna', 'Region: R'])
+def test_measure_single_file_needs_the_directory(measure_folders, channel):
+    with pytest.raises(ValueError, match='image directory was provided'):
+        measure(measure_folders, [channel])
+
+
+def test_read_by_name_errors(measure_folders):
+    img = nImage(measure_folders / 'images' / 'cells.ome.zarr')
+    with pytest.raises(ValueError, match='axons is not in'):
+        _read_by_name(img, 'axons', 'YX')
+    with pytest.raises(ValueError, match='dimensions YX, not ZYX'):
+        _read_by_name(img, 'nuclei', 'ZYX')
