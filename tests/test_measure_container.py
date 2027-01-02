@@ -3,7 +3,7 @@ import pathlib
 import numpy as np
 import pandas as pd
 import pytest
-from ndevio import nImage
+from ndevio import nImage, write_layers_to_ome_zarr
 
 from ndev_measure._measure_container import MeasureContainer, _find_images
 
@@ -419,3 +419,54 @@ def test_batch_runner_initialization():
     assert container._batch_runner is not None
     # Verify on_start callback is configured
     assert container._batch_runner._on_start is not None
+
+
+@pytest.mark.parametrize('with_image', [True, False])
+def test_batch_measure_labels_stored_in_ome_zarr(tmp_path, qtbot, with_image):
+    """Labels saved in the image's OME-Zarr, or in one of their own."""
+    attrs = {
+        'axis_labels': ('Y', 'X'),
+        'scale': (0.5, 0.5),
+        'units': ('micrometer', 'micrometer'),
+    }
+    labels = np.zeros((16, 16), dtype=np.int32)
+    labels[2:4, 2:4] = 1
+    labels[8:12, 8:12] = 2
+    image = np.where(labels == 2, 50, 10).astype(np.uint16)
+    image_layer = (image, {'name': 'dna', **attrs}, 'image')
+    label_layer = (labels, {'name': 'nuclei', **attrs}, 'labels')
+    images = tmp_path / 'images'
+    folder = images if with_image else tmp_path / 'labels'
+    for name in ('a.ome.zarr', 'b.ome.zarr'):
+        if with_image:
+            write_layers_to_ome_zarr(images / name, [image_layer, label_layer])
+        else:
+            write_layers_to_ome_zarr(images / name, [image_layer])
+            write_layers_to_ome_zarr(folder / name, [label_layer])
+    output = tmp_path / 'output'
+    output.mkdir()
+
+    container = MeasureContainer()
+    container._label_directory.value = folder
+    container._image_directory.value = images
+    container._output_directory.value = output
+    expected = ['Labels: dna'] if with_image else []
+    assert list(container._label_images.choices) == [
+        *expected,
+        'Labels: nuclei',
+    ]
+    container._label_images.value = ['Labels: nuclei']
+    container._intensity_images.value = ['Intensity: dna']
+    container._prop.area.value = True
+    container._prop.intensity_mean.value = True
+
+    container.batch_measure()
+    qtbot.waitUntil(
+        lambda: not container._batch_runner.is_running, timeout=15000
+    )
+
+    (csv,) = output.glob('*.csv')
+    df = pd.read_csv(csv)
+    assert list(df['label']) == [1, 2, 1, 2]
+    assert list(df['area']) == [1.0, 4.0] * 2
+    assert list(df.filter(like='intensity_mean').iloc[:, 0]) == [10, 50] * 2

@@ -18,7 +18,7 @@ from magicgui.widgets import (
     TextEdit,
     TupleEdit,
 )
-from nbatch import discover_files
+from nbatch import IMAGE_PATTERNS, discover_files
 from qtpy.QtWidgets import QTabWidget
 
 if TYPE_CHECKING:
@@ -26,20 +26,6 @@ if TYPE_CHECKING:
 
     import napari
     from ndevio import nImage
-
-IMAGE_PATTERNS = [
-    '*.tif',
-    '*.tiff',
-    '*.nd2',
-    '*.czi',
-    '*.lif',
-    '*.oib',
-    '*.png',
-    '*.jpg',
-    '*.jpeg',
-    '*.bmp',
-    '*.gif',
-]
 
 
 def _find_images(directory: str | Path | None) -> list[Path]:
@@ -55,6 +41,47 @@ def _find_images(directory: str | Path | None) -> list[Path]:
         return discover_files(directory, IMAGE_PATTERNS)
     except ValueError:  # no images
         return []
+
+
+def _stored_labels(img: nImage) -> dict[str, tuple[np.ndarray, str]]:
+    """The data and dims of the labels that an OME-Zarr stores by name.
+
+    Labels in any other file are channels, and not in here.
+    """
+    if Path(img.path or '').suffix.lower() != '.zarr':
+        return {}
+    labels = {}
+    for data, attrs, layer_type in img.get_layer_data_tuples():
+        name = attrs['name'].split(' :: ')[0]
+        if layer_type == 'labels' and name not in img.channel_names:
+            full = data[0] if isinstance(data, list) else data
+            labels[name] = (full, ''.join(attrs['axis_labels']))
+    return labels
+
+
+def _names_to_measure(img: nImage) -> list[str]:
+    """The names of the channels of an image, then of its stored labels."""
+    stored = list(_stored_labels(img))
+    if stored:
+        layer_types = [kind for _, _, kind in img.get_layer_data_tuples()]
+        if 'image' not in layer_types:
+            return stored  # the only channel is the labels, by another name
+    return [*img.channel_names, *stored]
+
+
+def _read_by_name(img: nImage, name: str, dims: str) -> np.ndarray:
+    """Read a channel, or labels stored in an OME-Zarr, in the current scene."""
+    if name in img.channel_names:
+        return img.get_image_data(dims, C=img.channel_names.index(name))
+    stored = _stored_labels(img)
+    if name not in stored:
+        raise ValueError(f'{name} is not in {img.path}.')
+    data, label_dims = stored[name]
+    if label_dims != dims:
+        raise ValueError(
+            f'Labels {name} have dimensions {label_dims}, not {dims}.'
+        )
+    return np.asarray(data)
 
 
 def group_and_save_measurements(
@@ -228,9 +255,7 @@ def measure_single_file(
             )
             label_names.append(chan_name)
 
-            lbl_C = lbl.channel_names.index(chan_name)
-            label = lbl.get_image_data(squeezed_dims, C=lbl_C)
-            label_images.append(label)
+            label_images.append(_read_by_name(lbl, chan_name, squeezed_dims))
 
         intensity_images = []
         intensity_names = []
@@ -240,9 +265,7 @@ def measure_single_file(
             for channel in intensity_channels:
                 if channel.startswith('Labels: '):
                     chan = channel[8:]
-                    lbl_C = lbl.channel_names.index(chan)
-                    lbl.set_scene(scene_idx)
-                    inten_img = lbl.get_image_data(squeezed_dims, C=lbl_C)
+                    inten_img = _read_by_name(lbl, chan, squeezed_dims)
                 elif channel.startswith('Intensity: '):
                     if img is None:
                         raise ValueError(
@@ -250,9 +273,8 @@ def measure_single_file(
                             'intensity image directory was provided.'
                         )
                     chan = channel[11:]
-                    img_C = img.channel_names.index(chan)
                     img.set_scene(scene_idx)
-                    inten_img = img.get_image_data(squeezed_dims, C=img_C)
+                    inten_img = _read_by_name(img, chan, squeezed_dims)
                 elif channel.startswith('Region: '):
                     if reg is None:
                         raise ValueError(
@@ -260,9 +282,8 @@ def measure_single_file(
                             'region image directory was provided.'
                         )
                     chan = channel[8:]
-                    reg_C = reg.channel_names.index(chan)
                     reg.set_scene(scene_idx)
-                    inten_img = reg.get_image_data(squeezed_dims, C=reg_C)
+                    inten_img = _read_by_name(reg, chan, squeezed_dims)
                 else:
                     continue
                 intensity_names.append(chan)
@@ -812,8 +833,7 @@ class MeasureContainer(Container):
     def _update_choices(self, directory, prefix, update_label=False):
         """Update the choices for labels and intensity images."""
         img, _ = self._get_0th_img_from_dir(directory)
-        img_channels = img.channel_names
-        img_channels = [f'{prefix}: {channel}' for channel in img_channels]
+        img_channels = [f'{prefix}: {name}' for name in _names_to_measure(img)]
 
         if update_label:
             self._update_dim_and_scales(img)
