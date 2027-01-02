@@ -6,7 +6,12 @@ import pytest
 from bioio.writers import OmeTiffWriter
 from ndevio import nImage, write_layers_to_ome_zarr
 
-from ndev_measure._measure_container import MeasureContainer, _find_images
+from ndev_measure._measure_container import (
+    MeasureContainer,
+    _find_images,
+    _read_by_name,
+    measure_single_file,
+)
 
 
 def test_widg_init_no_viewer():
@@ -526,3 +531,73 @@ def test_directory_without_images(tmp_path, monkeypatch):
     assert container._label_images.choices == ()
     assert container._intensity_images.choices == (None,)
     assert messages == [f'No images found in {tmp_path}.'] * 2
+
+
+@pytest.fixture
+def measure_folders(tmp_path):
+    """Folders with a zarr of an image and labels, and a region as TIFF."""
+    attrs = {
+        'axis_labels': ('Y', 'X'),
+        'scale': (1.0, 1.0),
+        'units': ('micrometer', 'micrometer'),
+    }
+    labels = np.zeros((16, 16), dtype=np.int32)
+    labels[2:6, 2:6] = 1
+    image = np.where(labels, 7, 0).astype(np.uint16)
+    write_layers_to_ome_zarr(
+        tmp_path / 'images' / 'cells.ome.zarr',
+        [
+            (image, {'name': 'dna', **attrs}, 'image'),
+            (labels, {'name': 'nuclei', **attrs}, 'labels'),
+        ],
+    )
+    (tmp_path / 'regions').mkdir()
+    OmeTiffWriter.save(
+        image * 2, tmp_path / 'regions' / 'cells.tiff', channel_names=['R']
+    )
+    return tmp_path
+
+
+def measure(folders, intensity_channels, **directories):
+    (df,) = measure_single_file(
+        file=folders / 'images' / 'cells.ome.zarr',
+        label_dir=folders / 'images',
+        image_dir=directories.get('image_dir'),
+        region_dir=directories.get('region_dir'),
+        label_channels=['Labels: nuclei'],
+        intensity_channels=intensity_channels,
+        squeezed_dims='YX',
+        properties=['area', 'intensity_mean'],
+        props_scale=(1, 1),
+        id_regex_dict=None,
+        tx_id=None,
+        tx_dict=None,
+        tx_n_well=None,
+    )
+    return df
+
+
+def test_measure_single_file_reads_each_source(measure_folders):
+    df = measure(
+        measure_folders,
+        ['Labels: nuclei', 'Intensity: dna', 'Region: R'],
+        image_dir=measure_folders / 'images',
+        region_dir=measure_folders / 'regions',
+    )
+    assert list(df['area']) == [16]
+    means = df.filter(like='intensity_mean')
+    assert sorted(means.iloc[0]) == [1, 7, 14]
+
+
+@pytest.mark.parametrize('channel', ['Intensity: dna', 'Region: R'])
+def test_measure_single_file_needs_the_directory(measure_folders, channel):
+    with pytest.raises(ValueError, match='image directory was provided'):
+        measure(measure_folders, [channel])
+
+
+def test_read_by_name_errors(measure_folders):
+    img = nImage(measure_folders / 'images' / 'cells.ome.zarr')
+    with pytest.raises(ValueError, match='axons is not in'):
+        _read_by_name(img, 'axons', 'YX')
+    with pytest.raises(ValueError, match='dimensions YX, not ZYX'):
+        _read_by_name(img, 'nuclei', 'ZYX')
